@@ -1,59 +1,136 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Mini Contact Manager
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+Small SPA where a logged-in user manages contacts. Each contact has an
+**"Extract profil"** button that sends its free-text `description` to an LLM and
+stores a structured profile (`techSkills`, `yearsOfExperience`, `seniority`,
+`locationPreference`) back on the contact.
 
-## About Laravel
+Built as the technical task for the NonStop Consulting Full-Stack role.
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+## Stack
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+| Layer | Choice |
+|-------|--------|
+| Backend | Laravel 12, PHP 8.3 |
+| Auth | Sanctum **SPA cookie** (stateful, HttpOnly session) |
+| Frontend | Vue 3 + TypeScript, Vue Router, Pinia, Vue Query, Tailwind |
+| DB | MySQL 8.4 (via Sail) / SQLite in tests |
+| Runtime | Docker (Laravel Sail) |
+| AI | OpenAI (default), Claude optional — behind one interface |
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+REST API and Vue SPA are fully separated — no Blade renders contact data; the
+only Blade file is the static SPA shell (`resources/views/app.blade.php`).
 
-## Learning Laravel
+## Requirements
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework. You can also check out [Laravel Learn](https://laravel.com/learn), where you will be guided through building a modern Laravel application.
+- Docker + Docker Compose (Laravel Sail)
+- An **OpenAI API key** for the live extract (everything else runs without one;
+  tests fake the HTTP call)
 
-If you don't feel like reading, [Laracasts](https://laracasts.com) can help. Laracasts contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
+## Setup
 
-## Laravel Sponsors
+```bash
+git clone <repo> contact-manager && cd contact-manager
 
-We would like to extend our thanks to the following sponsors for funding Laravel development. If you are interested in becoming a sponsor, please visit the [Laravel Partners program](https://partners.laravel.com).
+cp .env.example .env
 
-### Premium Partners
+# Install PHP deps (throwaway composer container, no local PHP needed)
+docker run --rm -v "$(pwd)":/app -w /app composer:2 install
 
-- **[Vehikl](https://vehikl.com)**
-- **[Tighten Co.](https://tighten.co)**
-- **[Kirschbaum Development Group](https://kirschbaumdevelopment.com)**
-- **[64 Robots](https://64robots.com)**
-- **[Curotec](https://www.curotec.com/services/technologies/laravel)**
-- **[DevSquad](https://devsquad.com/hire-laravel-developers)**
-- **[Redberry](https://redberry.international/laravel-development)**
-- **[Active Logic](https://activelogic.com)**
+# Start containers (app + MySQL)
+./vendor/bin/sail up -d
 
-## Contributing
+# App key, migrations, frontend
+./vendor/bin/sail artisan key:generate
+./vendor/bin/sail artisan migrate
+./vendor/bin/sail npm install
+./vendor/bin/sail npm run build      # or: sail npm run dev  (HMR)
+```
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+App runs at **http://localhost** (or http://localhost:8080 if you set
+`APP_PORT=8080`).
 
-## Code of Conduct
+### Enable the AI extraction
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+Put a key in `.env` and restart:
 
-## Security Vulnerabilities
+```dotenv
+AI_PROVIDER=openai
+OPENAI_API_KEY=sk-...
+```
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+To use Claude instead: `AI_PROVIDER=claude` and `ANTHROPIC_API_KEY=...`.
 
-## License
+## Tests
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+```bash
+./vendor/bin/sail artisan test
+```
+
+Covers contact CRUD, per-user authorization, validation, and the extraction
+endpoint (provider HTTP is faked, so no key or network is needed):
+
+- `tests/Unit/ContactProfileTest.php` — DTO coercion (loose LLM output → schema)
+- `tests/Feature/ContactApiTest.php` — CRUD + ownership scoping
+- `tests/Feature/ProfileExtractionTest.php` — extract happy path, empty
+  description (422), provider failure (502), cross-user access (403)
+
+## API
+
+| Method | Endpoint | Purpose |
+|--------|----------|---------|
+| POST | `/api/register` · `/api/login` · `/api/logout` | Auth |
+| GET | `/api/user` | Current user |
+| GET/POST | `/api/contacts` | List / create |
+| GET/PUT/DELETE | `/api/contacts/{id}` | Show / update / delete |
+| POST | `/api/contacts/{id}/extract` | Run AI profile extraction |
+
+## How the extraction is built
+
+The feature sits behind one interface, `App\Services\Ai\ProfileExtractor`, so
+the controller never knows which model answered:
+
+```
+ProfileExtractor (interface)
+ ├─ OpenAiExtractor   → Chat Completions + Structured Outputs (json_schema, strict)
+ └─ ClaudeExtractor   → Messages API + forced tool call (input_schema)
+ProfileSchema         → single source of truth for prompt + JSON schema
+ContactProfile        → typed DTO; coerces/validates the model's output
+```
+
+`AppServiceProvider` binds the implementation from `config('ai.provider')`.
+Both providers are pinned to the **same JSON schema**, so swapping them changes
+nothing downstream. `ContactProfile::fromArray()` is defensive on purpose: it
+trims skills, drops non-strings, coerces numeric strings to int, and nulls any
+seniority outside the allowed enum — the DB only ever stores clean data.
+
+> **On OpenAI vs Claude:** the task specifies OpenAI, so OpenAI is the default
+> and primary path. The Claude implementation came almost for free once the
+> interface existed; I left it in as a demonstration of the abstraction, not as
+> a deviation from the brief.
+
+## How I used AI while building this
+
+Built with **Claude Code** as the primary agent, the way the role describes.
+
+- **Where it did the heavy lifting:** Laravel/Vue scaffolding, the CRUD +
+  resource boilerplate, Vue components, and the first cut of the tests.
+- **Where I steered it / went my own way:**
+  - **Architecture** — Sanctum SPA cookies over localStorage tokens (XSS-safer)
+    and the provider-behind-an-interface design were my calls, not the model's
+    first suggestion.
+  - **Defensive parsing** — I pushed for `ContactProfile` to never trust raw LLM
+    output, since "valid JSON" still lies (wrong types, invented enums).
+  - **Runtime debugging** — getting Sail running under rootless Podman (SELinux
+    relabel + container-user write perms) was hands-on; the agent misread the
+    cause twice before I traced it to the bind-mount UID mapping.
+
+## What I'd do differently with more time
+
+1. **Map skills to real IDs** — the task hints the production system resolves
+   `techSkills` to skill IDs; I'd add a `skills` table + fuzzy matching instead
+   of storing free-form strings.
+2. **Queue the extraction** — push the LLM call to a job so the request returns
+   instantly and the UI polls for the result; add retry-with-backoff.
+3. **More frontend tests** — the safety net is on the backend today; I'd add
+   Vitest component tests for the extract button states and error handling.
