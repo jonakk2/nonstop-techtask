@@ -58,6 +58,31 @@ class ContactApiTest extends TestCase
         $this->assertDatabaseMissing('contacts', ['name' => 'Hacked']);
     }
 
+    public function test_a_user_can_delete_their_own_contact(): void
+    {
+        $user = User::factory()->create();
+        $contact = Contact::factory()->for($user)->create();
+
+        $this->actingAs($user)
+            ->deleteJson("/api/contacts/{$contact->id}")
+            ->assertNoContent();
+
+        $this->assertDatabaseMissing('contacts', ['id' => $contact->id]);
+    }
+
+    public function test_a_user_cannot_delete_another_users_contact(): void
+    {
+        $owner = User::factory()->create();
+        $intruder = User::factory()->create();
+        $contact = Contact::factory()->for($owner)->create();
+
+        $this->actingAs($intruder)
+            ->deleteJson("/api/contacts/{$contact->id}")
+            ->assertForbidden();
+
+        $this->assertDatabaseHas('contacts', ['id' => $contact->id]);
+    }
+
     public function test_validation_rejects_a_contact_without_a_name(): void
     {
         $user = User::factory()->create();
